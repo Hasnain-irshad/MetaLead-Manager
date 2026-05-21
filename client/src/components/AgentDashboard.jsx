@@ -35,18 +35,36 @@ export default function AgentDashboard({ user, onLogout }) {
     const [statusFilter, setStatusFilter] = useState('');
     const [showSettings, setShowSettings] = useState(false);
 
+    // Pagination — mirrors AdminDashboard so an agent with hundreds of
+    // assigned leads can still page through all of them.
+    const [page, setPage] = useState(1);
+    const [limit, setLimit] = useState(100);
+    const [pagination, setPagination] = useState({ total: 0, totalPages: 0 });
+
+    // Aggregate status counts across ALL the agent's leads (not just the
+    // current page) — needed for the chart and quick-stat tiles.
+    const [statusCounts, setStatusCounts] = useState({});
+    const [totalAssigned, setTotalAssigned] = useState(0);
+
     const loadData = useCallback(async (opts = {}) => {
         const { silent = false } = opts;
         if (!silent) setLoading(true);
         try {
-            const res = await api.fetchAgentLeads(user.id, { status: statusFilter });
+            const res = await api.fetchAgentLeads(user.id, { status: statusFilter, page, limit });
             setLeads(res.leads || []);
+            setPagination(res.pagination || { total: 0, page: 1, limit, totalPages: 0 });
+            setStatusCounts(res.statusCounts || {});
+            setTotalAssigned(res.totalAssigned || 0);
         } catch (err) {
             console.error('Agent data load failed:', err);
         } finally {
             if (!silent) setLoading(false);
         }
-    }, [user.id, statusFilter]);
+    }, [user.id, statusFilter, page, limit]);
+
+    // Reset to first page when the status filter changes so the agent
+    // doesn't land on an empty page that no longer exists.
+    useEffect(() => { setPage(1); }, [statusFilter]);
 
     useEffect(() => {
         loadData();
@@ -86,14 +104,15 @@ export default function AgentDashboard({ user, onLogout }) {
     }
 
     const stats = {
-        total: leads.length,
-        new: leads.filter(l => l.status === 'new').length,
-        contacted: leads.filter(l => l.status === 'contacted').length,
-        interested: leads.filter(l => l.status === 'interested').length,
-        not_interested: leads.filter(l => l.status === 'not_interested').length,
-        follow_up: leads.filter(l => l.status === 'follow_up').length,
-        closed: leads.filter(l => l.status === 'admission_done').length,
-        other: leads.filter(l => l.status === 'other').length,
+        total: totalAssigned,
+        new: statusCounts.new || 0,
+        contacted: statusCounts.contacted || 0,
+        interested: statusCounts.interested || 0,
+        not_interested: statusCounts.not_interested || 0,
+        follow_up: statusCounts.follow_up || 0,
+        closed: statusCounts.admission_done || 0,
+        other: statusCounts.other || 0,
+        not_connected: statusCounts.not_connected || 0,
     };
 
     const chartData = [
@@ -211,8 +230,42 @@ export default function AgentDashboard({ user, onLogout }) {
                                 <p className="text-gray-400 text-sm">No leads match your current filter.</p>
                             </div>
                         ) : (
-                            <LeadsTable leads={leads} onOpen={setSelected} showAgent={false} startIndex={0} />
+                            <LeadsTable leads={leads} onOpen={setSelected} showAgent={false} startIndex={(page - 1) * limit} />
                         )}
+                    </div>
+
+                    {/* Pagination controls — mirrors AdminDashboard so an agent
+                        with hundreds of leads can reach all of them. */}
+                    <div className="flex items-center justify-between mt-3">
+                        <div className="text-sm text-gray-600">
+                            {pagination && pagination.total ? (
+                                (() => {
+                                    const start = (page - 1) * limit + 1;
+                                    const end = start + (leads.length || 0) - 1;
+                                    return `Showing ${start}-${end} of ${pagination.total} leads`;
+                                })()
+                            ) : (
+                                `Showing ${leads.length} leads`
+                            )}
+                        </div>
+                        <div className="flex items-center gap-2">
+                            <button
+                                onClick={() => setPage(p => Math.max(1, p - 1))}
+                                disabled={page <= 1}
+                                className="px-3 py-1 bg-white border rounded disabled:opacity-50"
+                            >Prev</button>
+                            <span className="text-sm text-gray-600 px-2">Page {page}{pagination.totalPages ? ` / ${pagination.totalPages}` : ''}</span>
+                            <button
+                                onClick={() => setPage(p => Math.min(pagination.totalPages || p + 1, p + 1))}
+                                disabled={pagination.totalPages ? page >= pagination.totalPages : leads.length < limit}
+                                className="px-3 py-1 bg-white border rounded disabled:opacity-50"
+                            >Next</button>
+                            <select value={limit} onChange={e => { setLimit(parseInt(e.target.value, 10)); setPage(1); }} className="input-field text-sm">
+                                <option value={20}>20 / page</option>
+                                <option value={50}>50 / page</option>
+                                <option value={100}>100 / page</option>
+                            </select>
+                        </div>
                     </div>
                 </div>
 

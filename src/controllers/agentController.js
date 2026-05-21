@@ -1,3 +1,4 @@
+const mongoose = require('mongoose');
 const Lead = require('../models/Lead');
 const { sanitizeExtraFieldUpdates, applyExtraFieldUpdates } = require('../utils/extraFields');
 
@@ -29,18 +30,33 @@ async function getMyLeads(req, res) {
             filter.status = req.query.status;
         }
 
-        const [leads, total] = await Promise.all([
+        // Status breakdown is computed across ALL leads for this agent,
+        // ignoring the current status filter — otherwise the dashboard
+        // chips would all read 0 except the active one.
+        const [leads, total, statusAgg] = await Promise.all([
             Lead.find(filter)
                 .populate('assigned_agent', 'name email')
                 .populate('comments.added_by', 'name email')
                 .sort({ createdAt: -1 })
                 .skip(skip)
                 .limit(limit),
-            Lead.countDocuments(filter)
+            Lead.countDocuments(filter),
+            Lead.aggregate([
+                { $match: { assigned_agent: new mongoose.Types.ObjectId(agentId) } },
+                { $group: { _id: '$status', count: { $sum: 1 } } }
+            ])
         ]);
+
+        const statusCounts = statusAgg.reduce((acc, row) => {
+            acc[row._id || 'unknown'] = row.count;
+            return acc;
+        }, {});
+        const totalAssigned = statusAgg.reduce((s, r) => s + r.count, 0);
 
         res.json({
             leads,
+            statusCounts,
+            totalAssigned,
             pagination: {
                 total,
                 page,
