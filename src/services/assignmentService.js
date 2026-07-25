@@ -5,6 +5,20 @@ const GlobalSettings = require('../models/GlobalSettings');
 
 const ROUND_ROBIN_KEY = 'round_robin_index';
 
+// Terminal statuses — a lead in one of these is finished work and must NOT
+// count toward an agent's current workload / maxLeadsPerAgent capacity.
+//   admission_done → converted/closed ("Done")
+//   not_interested → dead lead
+// Everything else ('new', 'contacted', 'interested', 'follow_up',
+// 'not_connected', 'other') is still active work the agent is handling.
+//
+// Previously the capacity check counted EVERY lead ever assigned to an agent,
+// including these closed ones. That lifetime counter only ever grew, so as lead
+// volume accumulated every agent eventually crossed maxLeadsPerAgent and all new
+// leads fell through unassigned. Counting only active leads is the correct
+// measure of a "current workload".
+const CLOSED_STATUSES = ['admission_done', 'not_interested'];
+
 async function getSettings() {
   let settings = await GlobalSettings.findOne();
   if (!settings) settings = await GlobalSettings.create({});
@@ -30,7 +44,7 @@ async function assignLead(leadOrType) {
     console.log('[assignmentService] GlobalSettings - autoAssign:', settings.autoAssign, 'strategy:', settings.assignmentStrategy);
     
     if (!settings.autoAssign) {
-      console.info('[assignmentService] Auto-assign disabled');
+      console.warn('[assignmentService] UNASSIGNED reason: auto-assign is disabled in GlobalSettings');
       return null;
     }
 
@@ -56,7 +70,7 @@ async function assignLead(leadOrType) {
         }
       }
       if (!agents || agents.length === 0) {
-        console.info('[assignmentService] TYPE_BASED: no eligible agents for', leadType);
+        console.warn(`[assignmentService] UNASSIGNED reason: TYPE_BASED strategy and no active/AVAILABLE agent handles lead type "${leadType}"`);
         return null;
       }
     } else if (settings.assignmentStrategy === 'HYBRID') {
@@ -76,18 +90,28 @@ async function assignLead(leadOrType) {
     }
 
     if (!agents || agents.length === 0) {
-      console.info('[assignmentService] No active/available agents');
+      console.warn('[assignmentService] UNASSIGNED reason: no active + AVAILABLE agents (check that agents exist with role=agent, active=true, workStatus=AVAILABLE)');
       return null;
     }
 
     if (settings.maxLeadsPerAgent && settings.maxLeadsPerAgent > 0) {
       const filtered = [];
       for (const a of agents) {
-        const cnt = await Lead.countDocuments({ assigned_agent: a._id });
-        if (cnt < settings.maxLeadsPerAgent) filtered.push(a);
+        // Only count the agent's *active* workload — leads that are still open.
+        // Closed leads (admission_done / not_interested) are finished and free
+        // up capacity, so they are excluded here.
+        const activeCount = await Lead.countDocuments({
+          assigned_agent: a._id,
+          status: { $nin: CLOSED_STATUSES }
+        });
+        if (activeCount < settings.maxLeadsPerAgent) {
+          filtered.push(a);
+        } else {
+          console.log(`[assignmentService] Agent "${a.name}" at capacity: ${activeCount}/${settings.maxLeadsPerAgent} active leads — skipping`);
+        }
       }
       if (filtered.length === 0) {
-        console.info('[assignmentService] All agents reached maxLeadsPerAgent');
+        console.warn(`[assignmentService] UNASSIGNED reason: all ${agents.length} eligible agent(s) are at maxLeadsPerAgent (${settings.maxLeadsPerAgent}) active leads`);
         return null;
       }
       agents = filtered;

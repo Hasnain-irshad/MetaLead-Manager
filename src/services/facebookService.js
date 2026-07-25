@@ -206,6 +206,12 @@ async function saveLeadToDB(graphData, formId, pageId) {
       if (agent) {
         assignedAgent = agent._id;
         console.info(`[facebookService][saveLeadToDB] Assigned to agent: ${agent.name} (Lead Type: ${leadType || 'None'})`);
+      } else {
+        // assignLead returned null. It already logged the specific
+        // "UNASSIGNED reason: ..." — surface it here too so the ingest log for
+        // this lead makes clear it was saved without an owner and needs manual
+        // assignment by an admin.
+        console.warn(`[facebookService][saveLeadToDB] Lead ${leadId} (type: ${leadType || 'None'}) will be saved UNASSIGNED — see the [assignmentService] "UNASSIGNED reason" log above`);
       }
     } catch (assignErr) {
       console.error('[facebookService][saveLeadToDB] Assignment failed (lead will be unassigned):', assignErr.message);
